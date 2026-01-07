@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>STARK MARK XI - ELITE HUD</title>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/vision_bundle.js" crossorigin="anonymous"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;900&display=swap" rel="stylesheet">
+    
+    <style>
+        :root { --neon: #00f2ff; --warn: #ff3c3c; --bg: rgba(0, 8, 15, 0.9); }
+        body { margin: 0; background: #000; color: var(--neon); font-family: 'Orbitron', sans-serif; overflow: hidden; }
+        
+        .hud-panel {
+            position: absolute; padding: 20px; background: var(--bg);
+            border-left: 3px solid var(--neon); backdrop-filter: blur(10px);
+            pointer-events: auto; clip-path: polygon(0 0, 100% 0, 100% 85%, 85% 100%, 0 100%);
+            z-index: 10;
+        }
+        #panel-left { top: 40px; left: 40px; width: 280px; }
+        
+        #reticle { 
+            position: absolute; width: 60px; height: 60px; border: 1px solid var(--neon); 
+            border-radius: 50%; transform: translate(-50%, -50%); display: none;
+            box-shadow: 0 0 20px var(--neon); z-index: 5;
+        }
+        #reticle::after { content: ''; position: absolute; inset: 10px; border: 1px dashed var(--neon); border-radius: 50%; animation: spin 4s linear infinite; }
+
+        #video-feed { position: absolute; bottom: 20px; right: 20px; width: 160px; border: 1px solid var(--neon); opacity: 0.4; transform: scaleX(-1); z-index: 10; }
+        
+        .glitch { animation: shake 0.1s infinite; filter: hue-rotate(90deg) invert(1) contrast(200%); }
+        @keyframes shake { 0% { transform: translate(3px, 0); } 50% { transform: translate(-3px, 2px); } 100% { transform: translate(0); } }
+        @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+        
+        canvas { position: absolute; top: 0; left: 0; }
+    </style>
+</head>
+<body>
+
+    <div id="hud">
+        <div id="reticle"></div>
+        <div id="panel-left" class="hud-panel">
+            <h2 style="font-size: 14px; margin: 0; letter-spacing: 2px;">NEURAL_LINK: OMNI</h2>
+            <div id="status" style="font-size: 9px; margin: 10px 0; color: #888;">AWAITING BIOMETRICS...</div>
+            <div style="font-size: 10px; font-family: monospace;">
+                IRIS_X: <span id="gz-x">0.0</span> | IRIS_Y: <span id="gz-y">0.0</span><br>
+                THREAT_DETECTION: <span id="threat">LOW</span>
+            </div>
+            <button id="sys-init" style="margin-top: 20px; background: transparent; border: 1px solid var(--neon); color: var(--neon); width: 100%; padding: 12px; cursor: pointer; font-family: 'Orbitron'; font-weight: 900;">ENGAGE MARK XI</button>
+        </div>
+    </div>
+
+    <video id="video-feed" autoplay playsinline></video>
+
+    <script type="importmap">
+        { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" }}
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+
+        let scene, camera, renderer, points, faceLandmarker, handLandmarker;
+        let eyeX = 0.5, eyeY = 0.5, isCrashing = false;
+        const video = document.getElementById('video-feed');
+
+        function init3D() {
+            scene = new THREE.Scene();
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 1, 1000);
+            camera.position.z = 50;
+
+            renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.body.appendChild(renderer.domElement);
+
+            const geo = new THREE.BufferGeometry();
+            const pos = new Float32Array(8000 * 3);
+            for(let i=0; i<24000; i++) pos[i] = (Math.random() - 0.5) * 150;
+            geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+
+            const mat = new THREE.PointsMaterial({ color: 0x00f2ff, size: 0.5, transparent: true, blending: THREE.AdditiveBlending });
+            points = new THREE.Points(geo, mat);
+            scene.add(points);
+
+            window.addEventListener('resize', () => {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            });
+
+            animate();
+        }
+
+        async function startSystem() {
+            try {
+                document.getElementById('status').innerText = "INITIALIZING AI...";
+                
+                // Correct way to access MediaPipe classes from the bundle
+                const vision = await mediapipe.tasks.vision.FilesetResolver.forVisionTasks(
+                    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm"
+                );
+                
+                faceLandmarker = await mediapipe.tasks.vision.FaceLandmarker.createFromOptions(vision, {
+                    baseOptions: { 
+                        modelAssetPath: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task",
+                        delegate: "GPU"
+                    },
+                    runningMode: "VIDEO", refineLandmarks: true
+                });
+
+                handLandmarker = await mediapipe.tasks.vision.HandLandmarker.createFromOptions(vision, {
+                    baseOptions: { 
+                        modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+                        delegate: "GPU"
+                    },
+                    runningMode: "VIDEO", numHands: 2
+                });
+
+                const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+                video.srcObject = stream;
+                
+                video.addEventListener('loadeddata', () => {
+                    document.getElementById('sys-init').style.display = 'none';
+                    document.getElementById('status').innerText = "SYSTEM ONLINE";
+                    speak("Welcome back, Tony. Gaze tracking active.");
+                    loop();
+                });
+
+            } catch (err) {
+                console.error(err);
+                document.getElementById('status').innerText = "INIT FAILED";
+            }
+        }
+
+        function loop() {
+            if (video.currentTime !== lastVideoTime) {
+                lastVideoTime = video.currentTime;
+                const now = performance.now();
+                const faceResult = faceLandmarker.detectForVideo(video, now);
+                const handResult = handLandmarker.detectForVideo(video, now);
+
+                if (faceResult.faceLandmarks?.[0]) {
+                    const iris = faceResult.faceLandmarks[0];
+                    // 468 and 473 are center of left/right iris
+                    eyeX = (iris[468].x + iris[473].x) / 2;
+                    eyeY = (iris[468].y + iris[473].y) / 2;
+                    
+                    const ret = document.getElementById('reticle');
+                    ret.style.display = 'block';
+                    // Invert X because the video is mirrored
+                    ret.style.left = `${(1 - eyeX) * window.innerWidth}px`;
+                    ret.style.top = `${eyeY * window.innerHeight}px`;
+                    
+                    document.getElementById('gz-x').innerText = eyeX.toFixed(2);
+                    document.getElementById('gz-y').innerText = eyeY.toFixed(2);
+                }
+
+                if (handResult.landmarks?.[0]) {
+                    const palmZ = handResult.landmarks[0][9].z;
+                    if (palmZ < -0.15 && !isCrashing) triggerCrash();
+                }
+            }
+            requestAnimationFrame(loop);
+        }
+
+        let lastVideoTime = -1;
+
+        function triggerCrash() {
+            isCrashing = true;
+            document.body.classList.add('glitch');
+            document.getElementById('threat').innerText = "CRITICAL";
+            speak("Warning. Core integrity compromised.");
+            
+            setTimeout(() => {
+                document.body.classList.remove('glitch');
+                document.getElementById('threat').innerText = "LOW";
+                isCrashing = false;
+            }, 3000);
+        }
+
+        function speak(t) {
+            const msg = new SpeechSynthesisUtterance(t);
+            msg.pitch = 0.8;
+            msg.rate = 1.1;
+            window.speechSynthesis.speak(msg);
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if (points) {
+                points.rotation.y = THREE.MathUtils.lerp(points.rotation.y, (eyeX - 0.5) * 2, 0.05);
+                points.rotation.x = THREE.MathUtils.lerp(points.rotation.x, (eyeY - 0.5) * 2, 0.05);
+            }
+            renderer.render(scene, camera);
+        }
+
+        document.getElementById('sys-init').onclick = startSystem;
+        init3D();
+    </script>
+</body>
+</html>
